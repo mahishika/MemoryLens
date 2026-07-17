@@ -1,0 +1,1379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MemoryLens — Know why your AI remembered what it did</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          void: '#0A0E17',
+          surface: '#10151F',
+          raised: '#161C29',
+          edge: '#232B3B',
+          edge2: '#2E3850',
+          ink: '#E7EBF3',
+          muted: '#8993A8',
+          faint: '#5B6478',
+          signal: '#8B7CF6',
+          signal2: '#6EE7F9',
+          amber: '#F2A93B',
+          coral: '#FF6B6B',
+          mint: '#3DDC97',
+        },
+        fontFamily: {
+          display: ['"Space Grotesk"', 'sans-serif'],
+          body: ['Inter', 'sans-serif'],
+          mono: ['"JetBrains Mono"', 'monospace'],
+        },
+        boxShadow: {
+          glow: '0 0 40px rgba(139, 124, 246, 0.25)',
+        }
+      }
+    }
+  }
+</script>
+<style>
+  body { background: #0A0E17; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #2E3850; border-radius: 8px; }
+  .tab-underline { position: relative; }
+  .tab-underline::after {
+    content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+    background: linear-gradient(90deg, #8B7CF6, #6EE7F9); border-radius: 2px;
+    transform: scaleX(0); transition: transform .25s ease;
+  }
+  .tab-underline.active::after { transform: scaleX(1); }
+  .sim-bar { transition: width .5s cubic-bezier(.2,.8,.2,1); }
+  .fade-in { animation: fadeIn .35s ease both; }
+  @keyframes fadeIn { from { opacity:0; transform: translateY(6px);} to {opacity:1; transform:none;} }
+  .nav-item.active { background: rgba(139,124,246,0.12); color: #E7EBF3; border-color: rgba(139,124,246,0.35); }
+  .glow-dot { box-shadow: 0 0 12px currentColor; }
+  input:focus, textarea:focus, select:focus { outline: none; }
+  .skeleton { background: linear-gradient(90deg, #161C29 25%, #1c2333 37%, #161C29 63%); background-size: 400% 100%; animation: shimmer 1.4s ease infinite; }
+  @keyframes shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+</style>
+</head>
+<body class="font-body text-ink min-h-screen">
+
+<!-- ============================= BOOT SCREEN (shown while we check for an existing session) ============================= -->
+<div id="bootScreen" class="min-h-screen w-full flex items-center justify-center bg-void">
+  <div class="flex items-center gap-3 text-faint font-mono text-xs">
+    <span class="w-2 h-2 rounded-full bg-signal animate-pulse"></span> loading MemoryLens…
+  </div>
+</div>
+
+<!-- ============================= AUTH SCREEN ============================= -->
+<div id="authScreen" class="hidden min-h-screen w-full flex flex-col lg:flex-row">
+
+  <!-- Left: signature trace visualization -->
+  <div class="relative flex-1 min-h-[280px] lg:min-h-screen bg-void overflow-hidden border-b lg:border-b-0 lg:border-r border-edge">
+    <div class="absolute inset-0 opacity-[0.35]" style="background-image: radial-gradient(circle at 20% 20%, rgba(139,124,246,0.25), transparent 40%), radial-gradient(circle at 80% 70%, rgba(110,231,249,0.18), transparent 45%);"></div>
+    <canvas id="traceCanvas" class="absolute inset-0 w-full h-full"></canvas>
+
+    <div class="relative z-10 h-full flex flex-col justify-between p-8 lg:p-12">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-signal to-signal2 flex items-center justify-center">
+          <div class="w-2.5 h-2.5 rounded-full bg-void"></div>
+        </div>
+        <span class="font-display font-semibold text-lg tracking-tight">MemoryLens</span>
+      </div>
+
+      <div class="max-w-md">
+        <p class="font-mono text-xs text-signal2 mb-3 tracking-wide">// live retrieval trace</p>
+        <h1 class="font-display text-3xl lg:text-4xl font-semibold leading-tight text-ink mb-4">
+          Know exactly why<br/>your AI remembered<br/>what it did.
+        </h1>
+        <p class="text-muted text-sm leading-relaxed">
+          MemoryLens sits on top of Supermemory Local and traces every retrieval — query, similarity scores, context, and regressions — so nothing your AI recalls is a black box.
+        </p>
+      </div>
+
+      <div class="hidden lg:flex items-center gap-6 font-mono text-xs text-faint">
+        <span id="traceStat1" class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-mint glow-dot text-mint"></span>health 92</span>
+        <span id="traceStat2">similarity 0.87</span>
+        <span id="traceStat3">latency 41ms</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right: auth card -->
+  <div class="relative w-full lg:w-[460px] flex items-center justify-center p-6 sm:p-10 bg-surface overflow-hidden">
+    <!-- ambient glow blobs -->
+    <div class="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-signal/20 blur-[90px]"></div>
+    <div class="pointer-events-none absolute -bottom-28 -left-16 w-64 h-64 rounded-full bg-signal2/10 blur-[90px]"></div>
+
+    <div class="relative w-full max-w-sm">
+
+      <!-- glass card with gradient border -->
+      <div class="rounded-2xl p-[1px] bg-gradient-to-br from-signal/40 via-edge to-signal2/20 shadow-glow">
+        <div class="rounded-2xl bg-raised/80 backdrop-blur-xl border border-white/[0.03] p-7 sm:p-8">
+
+          <!-- sliding pill toggle -->
+          <div class="relative flex bg-void border border-edge rounded-full p-1 mb-8">
+            <div id="authTabSlider" class="absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-gradient-to-r from-signal to-signal2 transition-transform duration-300 ease-out"></div>
+            <button type="button" id="tabLoginBtn" onclick="switchAuthTab('login')" class="relative z-10 flex-1 py-2 rounded-full font-display font-medium text-sm text-void transition-colors">Log in</button>
+            <button type="button" id="tabSignupBtn" onclick="switchAuthTab('signup')" class="relative z-10 flex-1 py-2 rounded-full font-display font-medium text-sm text-muted transition-colors">Sign up</button>
+          </div>
+
+          <div id="authError" class="hidden mb-4 px-3 py-2.5 rounded-lg bg-coral/10 border border-coral/30 text-coral text-xs font-mono"></div>
+
+          <!-- Login form -->
+          <form id="loginForm" class="space-y-4" onsubmit="handleLogin(event)">
+            <div>
+              <label class="block text-xs text-muted mb-1.5">Email</label>
+              <input required type="email" id="loginEmail" placeholder="you@company.com"
+                class="w-full bg-void border border-edge rounded-lg px-3.5 py-2.5 text-sm text-ink placeholder-faint focus:border-signal transition">
+            </div>
+            <div>
+              <label class="block text-xs text-muted mb-1.5">Password</label>
+              <input required type="password" id="loginPassword" placeholder="••••••••"
+                class="w-full bg-void border border-edge rounded-lg px-3.5 py-2.5 text-sm text-ink placeholder-faint focus:border-signal transition">
+            </div>
+            <button type="submit" id="loginSubmitBtn" class="w-full bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm rounded-lg py-2.5 mt-2 hover:opacity-90 hover:shadow-glow transition">
+              Log in
+            </button>
+            <p class="text-xs text-faint text-center pt-1">Demo tip: sign up first, then log back in any time.</p>
+          </form>
+
+          <!-- Signup form -->
+          <form id="signupForm" class="space-y-4 hidden" onsubmit="handleSignup(event)">
+            <div>
+              <label class="block text-xs text-muted mb-1.5">Full name</label>
+              <input required type="text" id="signupName" placeholder="Mahishika Chanana"
+                class="w-full bg-void border border-edge rounded-lg px-3.5 py-2.5 text-sm text-ink placeholder-faint focus:border-signal transition">
+            </div>
+            <div>
+              <label class="block text-xs text-muted mb-1.5">Work email</label>
+              <input required type="email" id="signupEmail" placeholder="you@company.com"
+                class="w-full bg-void border border-edge rounded-lg px-3.5 py-2.5 text-sm text-ink placeholder-faint focus:border-signal transition">
+            </div>
+            <div>
+              <label class="block text-xs text-muted mb-1.5">Organization <span class="text-faint">(optional)</span></label>
+              <input type="text" id="signupOrg" placeholder="Acme Inc."
+                class="w-full bg-void border border-edge rounded-lg px-3.5 py-2.5 text-sm text-ink placeholder-faint focus:border-signal transition">
+            </div>
+            <div>
+              <label class="block text-xs text-muted mb-1.5">Password <span class="text-faint">(min 6 characters)</span></label>
+              <input required minlength="6" type="password" id="signupPassword" placeholder="••••••••"
+                class="w-full bg-void border border-edge rounded-lg px-3.5 py-2.5 text-sm text-ink placeholder-faint focus:border-signal transition">
+            </div>
+            <button type="submit" id="signupSubmitBtn" class="w-full bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm rounded-lg py-2.5 mt-2 hover:opacity-90 hover:shadow-glow transition">
+              Create account
+            </button>
+          </form>
+
+          <div class="mt-7 pt-5 border-t border-edge">
+            <label class="block text-xs text-faint mb-1.5 font-mono">API base URL</label>
+            <input id="apiBaseInput" type="text" value="http://127.0.0.1:8000"
+              class="w-full bg-void border border-edge rounded-lg px-3 py-2 text-xs font-mono text-muted focus:border-signal transition"
+              onchange="setApiBase(this.value)">
+          </div>
+        </div>
+      </div>
+
+      <p class="text-center text-[11px] text-faint font-mono mt-5">Observability layer for Supermemory Local · built for hackathon demo</p>
+    </div>
+  </div>
+</div>
+
+<!-- ============================= APP SHELL ============================= -->
+<div id="appShell" class="hidden min-h-screen w-full">
+  <div class="flex min-h-screen">
+
+    <!-- Sidebar -->
+    <aside class="w-60 shrink-0 bg-surface border-r border-edge flex flex-col">
+      <div class="h-16 flex items-center gap-2.5 px-5 border-b border-edge">
+        <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-signal to-signal2 flex items-center justify-center">
+          <div class="w-2 h-2 rounded-full bg-void"></div>
+        </div>
+        <span class="font-display font-semibold text-sm tracking-tight">MemoryLens</span>
+      </div>
+
+      <nav class="flex-1 px-3 py-4 space-y-1 font-display text-sm">
+        <button data-view="dashboard" onclick="navigate('dashboard')" class="nav-item active w-full text-left px-3 py-2 rounded-lg border border-transparent text-muted hover:text-ink transition flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span> Dashboard
+        </button>
+        <button data-view="inspector" onclick="navigate('inspector')" class="nav-item w-full text-left px-3 py-2 rounded-lg border border-transparent text-muted hover:text-ink transition flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span> Retrieval Inspector
+        </button>
+        <button data-view="explorer" onclick="navigate('explorer')" class="nav-item w-full text-left px-3 py-2 rounded-lg border border-transparent text-muted hover:text-ink transition flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span> Memory Explorer
+        </button>
+        <button data-view="qa" onclick="navigate('qa')" class="nav-item w-full text-left px-3 py-2 rounded-lg border border-transparent text-muted hover:text-ink transition flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span> Memory QA
+        </button>
+        <button data-view="regression" onclick="navigate('regression')" class="nav-item w-full text-left px-3 py-2 rounded-lg border border-transparent text-muted hover:text-ink transition flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span> Regression Detection
+        </button>
+        <button data-view="duplicates" onclick="navigate('duplicates')" class="nav-item w-full text-left px-3 py-2 rounded-lg border border-transparent text-muted hover:text-ink transition flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span> Duplicate Detector
+        </button>
+        <button data-view="pii" onclick="navigate('pii')" class="nav-item w-full text-left px-3 py-2 rounded-lg border border-transparent text-muted hover:text-ink transition flex items-center gap-2.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span> PII Guard
+        </button>
+      </nav>
+
+      <div class="p-3 border-t border-edge">
+        <div class="flex items-center gap-2.5 px-2 py-2">
+          <div id="userAvatar" class="w-8 h-8 rounded-full bg-gradient-to-br from-signal to-signal2 flex items-center justify-center font-display font-semibold text-void text-xs">M</div>
+          <div class="min-w-0 flex-1">
+            <p id="userNameLabel" class="text-xs font-medium text-ink truncate">—</p>
+            <p id="userEmailLabel" class="text-[11px] text-faint truncate">—</p>
+          </div>
+        </div>
+        <button onclick="handleLogout()" class="w-full mt-1 text-left px-2 py-1.5 rounded-lg text-xs text-faint hover:text-coral transition">Log out</button>
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main class="flex-1 min-w-0 flex flex-col">
+      <header class="h-16 border-b border-edge flex items-center justify-between px-6 shrink-0">
+        <div>
+          <h1 id="pageTitle" class="font-display font-semibold text-lg text-ink">Dashboard</h1>
+          <p id="pageSubtitle" class="text-xs text-faint">Memory health at a glance</p>
+        </div>
+        <div class="flex items-center gap-3">
+          <span id="supermemoryBadge" class="flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-edge text-[11px] font-mono text-faint">
+            <span class="w-1.5 h-1.5 rounded-full bg-faint"></span> checking Supermemory…
+          </span>
+          <button onclick="seedDemoData()" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-ink hover:border-edge2 transition font-mono">+ load demo data</button>
+        </div>
+      </header>
+
+      <div id="toastHost" class="fixed top-5 right-5 z-50 space-y-2"></div>
+
+      <div id="viewRoot" class="flex-1 overflow-y-auto p-6">
+        <!-- views render here -->
+      </div>
+    </main>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   MemoryLens frontend — vanilla JS, single page app.
+
+   Auth persistence: the token + user profile are cached in
+   localStorage under "memorylens_session" so that a page reload
+   (e.g. a live-reload dev server saving a file) does not silently
+   kick you back to the login screen mid-demo. On load we verify
+   the cached token against GET /api/me before trusting it — if
+   it's expired/invalid we fall back to the auth screen cleanly.
+   ============================================================ */
+
+const SESSION_KEY = "memorylens_session";
+
+let API_BASE = "http://127.0.0.1:8000";
+let authToken = null;
+let currentUser = null;
+let currentView = "dashboard";
+let memoriesCache = [];
+let charts = {};
+let supermemoryPollHandle = null;
+
+function setApiBase(val) {
+  API_BASE = val.replace(/\/$/, "");
+}
+
+function saveSession() {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: authToken, user: currentUser, apiBase: API_BASE }));
+  } catch (e) { /* storage unavailable — demo still works, just won't survive reload */ }
+}
+
+function clearSession() {
+  try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+}
+
+function loadSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+
+/* ---------------- API helper ---------------- */
+async function api(path, options) {
+  options = options || {};
+  const headers = options.headers || {};
+  headers["Content-Type"] = "application/json";
+  if (authToken) headers["Authorization"] = "Bearer " + authToken;
+
+  const res = await fetch(API_BASE + path, {
+    method: options.method || "GET",
+    headers: headers,
+    body: options.body ? JSON.stringify(options.body) : undefined
+  });
+
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+
+  if (!res.ok) {
+    const msg = (data && data.detail) ? data.detail : "Request failed (" + res.status + ")";
+    throw new Error(msg);
+  }
+  return data;
+}
+
+/* ---------------- Toasts ---------------- */
+function toast(message, kind) {
+  kind = kind || "info";
+  const colors = {
+    info: "border-edge2 text-ink",
+    success: "border-mint/40 text-mint",
+    error: "border-coral/40 text-coral"
+  };
+  const el = document.createElement("div");
+  el.className = "fade-in bg-raised border " + colors[kind] + " rounded-lg px-4 py-3 text-xs font-mono shadow-lg max-w-xs";
+  el.textContent = message;
+  document.getElementById("toastHost").appendChild(el);
+  setTimeout(function () {
+    el.style.transition = "opacity .3s";
+    el.style.opacity = "0";
+    setTimeout(function () { el.remove(); }, 300);
+  }, 3200);
+}
+
+/* ---------------- Auth screen behavior ---------------- */
+function switchAuthTab(tab) {
+  const slider = document.getElementById("authTabSlider");
+  const loginBtn = document.getElementById("tabLoginBtn");
+  const signupBtn = document.getElementById("tabSignupBtn");
+  const loginForm = document.getElementById("loginForm");
+  const signupForm = document.getElementById("signupForm");
+  document.getElementById("authError").classList.add("hidden");
+
+  if (tab === "login") {
+    slider.style.transform = "translateX(0%)";
+    loginBtn.classList.remove("text-muted"); loginBtn.classList.add("text-void");
+    signupBtn.classList.remove("text-void"); signupBtn.classList.add("text-muted");
+    loginForm.classList.remove("hidden");
+    signupForm.classList.add("hidden");
+  } else {
+    slider.style.transform = "translateX(100%)";
+    signupBtn.classList.remove("text-muted"); signupBtn.classList.add("text-void");
+    loginBtn.classList.remove("text-void"); loginBtn.classList.add("text-muted");
+    signupForm.classList.remove("hidden");
+    loginForm.classList.add("hidden");
+  }
+}
+
+function showAuthError(msg) {
+  const el = document.getElementById("authError");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+async function handleLogin(evt) {
+  evt.preventDefault();
+  const btn = document.getElementById("loginSubmitBtn");
+  const email = document.getElementById("loginEmail").value.trim();
+  const password = document.getElementById("loginPassword").value;
+  btn.disabled = true; btn.textContent = "Logging in…";
+  try {
+    const data = await api("/api/auth/login", { method: "POST", body: { email: email, password: password } });
+    authToken = data.token;
+    currentUser = data.user;
+    saveSession();
+    enterApp();
+  } catch (err) {
+    showAuthError(err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Log in";
+  }
+}
+
+async function handleSignup(evt) {
+  evt.preventDefault();
+  const btn = document.getElementById("signupSubmitBtn");
+  const name = document.getElementById("signupName").value.trim();
+  const email = document.getElementById("signupEmail").value.trim();
+  const org = document.getElementById("signupOrg").value.trim();
+  const password = document.getElementById("signupPassword").value;
+  btn.disabled = true; btn.textContent = "Creating account…";
+  try {
+    const data = await api("/api/auth/signup", { method: "POST", body: { name: name, email: email, org: org || null, password: password } });
+    authToken = data.token;
+    currentUser = data.user;
+    saveSession();
+    enterApp();
+    toast("Welcome to MemoryLens, " + currentUser.name.split(" ")[0] + ".", "success");
+  } catch (err) {
+    showAuthError(err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Create account";
+  }
+}
+
+function showAuthScreen() {
+  document.getElementById("bootScreen").classList.add("hidden");
+  document.getElementById("appShell").classList.add("hidden");
+  document.getElementById("authScreen").classList.remove("hidden");
+  // The trace canvas measured its size while this screen was still hidden
+  // (offsetWidth/Height were 0), so force it to re-measure now that it's visible.
+  requestAnimationFrame(function () {
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+function handleLogout() {
+  authToken = null;
+  currentUser = null;
+  memoriesCache = [];
+  clearSession();
+  if (supermemoryPollHandle) { clearInterval(supermemoryPollHandle); supermemoryPollHandle = null; }
+  showAuthScreen();
+  document.getElementById("loginEmail").value = "";
+  document.getElementById("loginPassword").value = "";
+}
+
+function enterApp() {
+  document.getElementById("bootScreen").classList.add("hidden");
+  document.getElementById("authScreen").classList.add("hidden");
+  document.getElementById("appShell").classList.remove("hidden");
+  document.getElementById("userNameLabel").textContent = currentUser.name;
+  document.getElementById("userEmailLabel").textContent = currentUser.email;
+  document.getElementById("userAvatar").textContent = currentUser.name.charAt(0).toUpperCase();
+  navigate("dashboard");
+  checkSupermemoryStatus();
+  if (supermemoryPollHandle) clearInterval(supermemoryPollHandle);
+  supermemoryPollHandle = setInterval(checkSupermemoryStatus, 15000);
+}
+
+async function checkSupermemoryStatus() {
+  const badge = document.getElementById("supermemoryBadge");
+  if (!badge) return;
+  try {
+    const data = await api("/api/supermemory/status");
+    if (data.connected) {
+      badge.className = "flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-mint/30 bg-mint/10 text-[11px] font-mono text-mint";
+      badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-mint glow-dot text-mint"></span> Supermemory connected';
+    } else {
+      badge.className = "flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-amber/30 bg-amber/10 text-[11px] font-mono text-amber";
+      badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber"></span> Supermemory offline · using fallback engine';
+    }
+  } catch (err) {
+    badge.className = "flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-edge text-[11px] font-mono text-faint";
+    badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-faint"></span> status unknown';
+  }
+}
+
+/* ---------------- Boot: restore a previous session if there is one ---------------- */
+async function boot() {
+  const session = loadSession();
+  if (!session || !session.token) {
+    showAuthScreen();
+    return;
+  }
+  authToken = session.token;
+  currentUser = session.user;
+  if (session.apiBase) {
+    API_BASE = session.apiBase;
+    document.getElementById("apiBaseInput").value = session.apiBase;
+  }
+  try {
+    // Validate the cached token is still good before trusting it.
+    const me = await api("/api/me");
+    currentUser = me;
+    saveSession();
+    enterApp();
+  } catch (err) {
+    // Token expired/invalid, or backend unreachable right now — fall back to auth screen.
+    clearSession();
+    authToken = null;
+    currentUser = null;
+    showAuthScreen();
+  }
+}
+
+/* ---------------- Navigation ---------------- */
+const viewMeta = {
+  dashboard: { title: "Dashboard", subtitle: "Memory health at a glance" },
+  inspector: { title: "Retrieval Inspector", subtitle: "Trace exactly what was retrieved, and why" },
+  explorer: { title: "Memory Explorer", subtitle: "Everything stored in Supermemory Local" },
+  qa: { title: "Memory QA", subtitle: "Automated retrieval testing" },
+  regression: { title: "Regression Detection", subtitle: "Compare retrieval quality across runs" },
+  duplicates: { title: "Duplicate Detector", subtitle: "Find memories competing with each other" },
+  pii: { title: "PII Guard", subtitle: "Catch personal data before it gets memorized" }
+};
+
+function navigate(view) {
+  currentView = view;
+  document.querySelectorAll(".nav-item").forEach(function (btn) {
+    btn.classList.toggle("active", btn.getAttribute("data-view") === view);
+  });
+  document.getElementById("pageTitle").textContent = viewMeta[view].title;
+  document.getElementById("pageSubtitle").textContent = viewMeta[view].subtitle;
+
+  const root = document.getElementById("viewRoot");
+  root.innerHTML = '<div class="h-40 skeleton rounded-xl"></div>';
+
+  if (view === "dashboard") renderDashboard();
+  else if (view === "inspector") renderInspector();
+  else if (view === "explorer") renderExplorer();
+  else if (view === "qa") renderQA();
+  else if (view === "regression") renderRegression();
+  else if (view === "duplicates") renderDuplicates();
+  else if (view === "pii") renderPII();
+}
+
+async function seedDemoData() {
+  try {
+    const res = await api("/api/memories/seed", { method: "POST" });
+    if (res.supermemory_reachable) {
+      toast("Loaded " + res.seeded + " memories · " + res.synced_to_supermemory + " synced to Supermemory.", "success");
+    } else {
+      toast("Loaded " + res.seeded + " memories locally · Supermemory is offline, using fallback engine.", "info");
+    }
+    navigate(currentView);
+    checkSupermemoryStatus();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* ---------------- Small UI helpers ---------------- */
+function escapeHtml(str) {
+  if (str === null || str === undefined) return "";
+  return String(str)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function simColor(sim) {
+  if (sim >= 0.7) return "mint";
+  if (sim >= 0.4) return "amber";
+  return "coral";
+}
+
+function fmtTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+/* ============================================================
+   DASHBOARD
+   ============================================================ */
+async function renderDashboard() {
+  const root = document.getElementById("viewRoot");
+  let stats;
+  try {
+    stats = await api("/api/dashboard/stats");
+  } catch (err) {
+    root.innerHTML = errorCard(err.message);
+    return;
+  }
+
+  const accuracyPct = stats.retrieval_accuracy === null ? "—" : Math.round(stats.retrieval_accuracy * 100) + "%";
+
+  root.innerHTML =
+    '<div class="fade-in space-y-6">' +
+      '<div class="grid grid-cols-1 lg:grid-cols-5 gap-4">' +
+        '<div class="lg:col-span-1 bg-raised border border-edge rounded-xl p-5 flex flex-col items-center justify-center">' +
+          '<p class="text-xs text-faint font-mono mb-2">HEALTH SCORE</p>' +
+          '<div class="relative w-24 h-24">' +
+            '<svg class="w-24 h-24 -rotate-90"><circle cx="48" cy="48" r="40" stroke="#232B3B" stroke-width="7" fill="none"/>' +
+            '<circle cx="48" cy="48" r="40" stroke="url(#g1)" stroke-width="7" fill="none" stroke-linecap="round" ' +
+            'stroke-dasharray="' + (2 * Math.PI * 40) + '" stroke-dashoffset="' + (2 * Math.PI * 40 * (1 - stats.health_score / 100)) + '"/>' +
+            '<defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#8B7CF6"/><stop offset="100%" stop-color="#6EE7F9"/></linearGradient></defs></svg>' +
+            '<div class="absolute inset-0 flex items-center justify-center font-display text-xl font-semibold">' + stats.health_score + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="lg:col-span-1 bg-raised border border-edge rounded-xl p-5 flex flex-col items-center justify-center">' +
+          '<p class="text-xs text-faint font-mono mb-2">TRUST SCORE</p>' +
+          '<div class="relative w-24 h-24">' +
+            '<svg class="w-24 h-24 -rotate-90"><circle cx="48" cy="48" r="40" stroke="#232B3B" stroke-width="7" fill="none"/>' +
+            '<circle cx="48" cy="48" r="40" stroke="url(#g2)" stroke-width="7" fill="none" stroke-linecap="round" ' +
+            'stroke-dasharray="' + (2 * Math.PI * 40) + '" stroke-dashoffset="' + (2 * Math.PI * 40 * (1 - stats.trust_score / 100)) + '"/>' +
+            '<defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FF6B6B"/><stop offset="100%" stop-color="#F2A93B"/></linearGradient></defs></svg>' +
+            '<div class="absolute inset-0 flex items-center justify-center font-display text-xl font-semibold">' + stats.trust_score + '</div>' +
+          '</div>' +
+        '</div>' +
+        statCard("TOTAL MEMORIES", stats.total_memories, "signal2") +
+        statCard("RETRIEVAL ACCURACY", accuracyPct, "mint") +
+        statCard("OPEN DUPLICATES", stats.open_duplicates, stats.open_duplicates > 0 ? "amber" : "mint") +
+      '</div>' +
+
+      '<div class="grid grid-cols-1 lg:grid-cols-4 gap-4">' +
+        statCard("AVG SIMILARITY", stats.avg_similarity, "signal") +
+        statCard("AVG LATENCY", stats.avg_latency_ms + " ms", "signal2") +
+        statCard("LAST QA RUN", stats.latest_qa_run.created_at ? (stats.latest_qa_run.passed + " passed / " + stats.latest_qa_run.failed + " failed") : "no runs yet", "muted") +
+        statCard("OPEN PII FLAGS", stats.open_pii_flags, stats.open_pii_flags > 0 ? "coral" : "mint") +
+      '</div>' +
+
+      (stats.open_pii_flags > 0
+        ? '<div class="bg-coral/10 border border-coral/30 rounded-xl p-4 flex items-center justify-between">' +
+            '<p class="text-sm text-coral">' + stats.pii_by_severity.high + ' high-severity, ' + stats.pii_by_severity.medium + ' medium-severity PII exposure' + (stats.pii_by_severity.high + stats.pii_by_severity.medium !== 1 ? 's' : '') + ' found in stored memories.</p>' +
+            '<button onclick="navigate(\'pii\')" class="text-xs text-coral font-mono hover:underline shrink-0 ml-4">review in PII Guard →</button>' +
+          '</div>'
+        : '') +
+
+      '<div class="bg-raised border border-edge rounded-xl p-5">' +
+        '<div class="flex items-center justify-between mb-4">' +
+          '<h3 class="font-display font-medium text-sm">Recent queries</h3>' +
+          '<button onclick="navigate(\'inspector\')" class="text-xs text-signal2 font-mono hover:underline">open inspector →</button>' +
+        '</div>' +
+        (stats.recent_queries.length === 0
+          ? emptyState("No queries yet.", "Run a query in the Retrieval Inspector to see activity here.")
+          : '<div class="space-y-2">' + stats.recent_queries.map(function (q) {
+              return '<div class="flex items-center justify-between py-2 border-b border-edge last:border-0">' +
+                '<span class="text-sm text-ink truncate pr-4">"' + escapeHtml(q.query) + '"</span>' +
+                '<span class="text-xs text-faint font-mono shrink-0">' + q.latency_ms + 'ms · ' + fmtTime(q.created_at) + '</span>' +
+              '</div>';
+            }).join("") + '</div>'
+        ) +
+      '</div>' +
+    '</div>';
+}
+
+function statCard(label, value, color) {
+  return '<div class="bg-raised border border-edge rounded-xl p-5">' +
+    '<p class="text-xs text-faint font-mono mb-2">' + label + '</p>' +
+    '<p class="font-display text-2xl font-semibold text-' + color + '">' + value + '</p>' +
+  '</div>';
+}
+
+function emptyState(title, sub) {
+  return '<div class="text-center py-10">' +
+    '<p class="text-sm text-muted font-display">' + title + '</p>' +
+    '<p class="text-xs text-faint mt-1">' + sub + '</p>' +
+  '</div>';
+}
+
+function errorCard(msg) {
+  return '<div class="bg-coral/10 border border-coral/30 rounded-xl p-5 text-coral text-sm font-mono">' +
+    'Could not reach MemoryLens API: ' + escapeHtml(msg) +
+    '<p class="text-xs text-faint mt-2 normal-case">Check that the FastAPI backend is running and the API base URL (on the login screen) is correct.</p>' +
+  '</div>';
+}
+
+/* ============================================================
+   RETRIEVAL INSPECTOR
+   ============================================================ */
+async function renderInspector() {
+  const root = document.getElementById("viewRoot");
+  root.innerHTML =
+    '<div class="fade-in space-y-6">' +
+      '<div class="bg-raised border border-edge rounded-xl p-5">' +
+        '<label class="block text-xs text-muted mb-2 font-mono">QUERY</label>' +
+        '<div class="flex gap-2">' +
+          '<input id="inspectorQuery" type="text" placeholder="e.g. what is our refund policy?" ' +
+            'class="flex-1 bg-void border border-edge rounded-lg px-3.5 py-2.5 text-sm focus:border-signal transition" ' +
+            'onkeydown="if(event.key===\'Enter\') runInspectorQuery()">' +
+          '<button onclick="runInspectorQuery()" id="runQueryBtn" class="px-5 py-2.5 rounded-lg bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm hover:opacity-90 transition">Trace query</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="inspectorResult"></div>' +
+      '<div class="bg-raised border border-edge rounded-xl p-5">' +
+        '<h3 class="font-display font-medium text-sm mb-4">Past retrievals</h3>' +
+        '<div id="retrievalLogList" class="space-y-2"><div class="h-16 skeleton rounded-lg"></div></div>' +
+      '</div>' +
+    '</div>';
+
+  loadRetrievalLogs();
+}
+
+async function runInspectorQuery() {
+  const query = document.getElementById("inspectorQuery").value.trim();
+  if (!query) return;
+  const btn = document.getElementById("runQueryBtn");
+  const resultBox = document.getElementById("inspectorResult");
+  btn.disabled = true; btn.textContent = "Tracing…";
+  resultBox.innerHTML = '<div class="h-52 skeleton rounded-xl"></div>';
+
+  try {
+    const data = await api("/api/retrieve", { method: "POST", body: { query: query, top_k: 5 } });
+    resultBox.innerHTML = renderTraceResult(data);
+    loadRetrievalLogs();
+  } catch (err) {
+    resultBox.innerHTML = errorCard(err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Trace query";
+  }
+}
+
+function renderTraceResult(data) {
+  const stepDot = '<span class="text-faint font-mono text-xs">↓</span>';
+  const engineBadge = data.engine === "supermemory"
+    ? '<span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-mint/15 text-mint">via Supermemory</span>'
+    : '<span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-amber/15 text-amber">via offline fallback</span>';
+  let html = '<div class="fade-in bg-raised border border-edge rounded-xl p-5 space-y-5">';
+
+  html += '<div class="flex items-start justify-between gap-3"><div><p class="text-xs text-faint font-mono mb-1">QUERY</p><p class="font-display text-ink">"' + escapeHtml(data.query) + '"</p></div>' + engineBadge + '</div>';
+  html += '<div class="flex justify-center">' + stepDot + '</div>';
+
+  html += '<div><p class="text-xs text-faint font-mono mb-2">RETRIEVED MEMORIES · ' + data.latency_ms + 'ms</p><div class="space-y-2">';
+  if (data.results.length === 0) {
+    html += emptyState("Nothing retrieved.", "Add some memories first.");
+  }
+  data.results.forEach(function (r) {
+    const color = simColor(r.similarity);
+    html += '<div class="border border-edge rounded-lg p-3.5">' +
+      '<div class="flex items-center justify-between mb-2">' +
+        '<span class="font-mono text-sm text-ink">' + escapeHtml(r.title) + '</span>' +
+        '<span class="font-mono text-xs text-' + color + '">' + r.similarity.toFixed(3) + '</span>' +
+      '</div>' +
+      '<div class="w-full h-1.5 bg-void rounded-full overflow-hidden mb-2">' +
+        '<div class="sim-bar h-full bg-' + color + '" style="width:' + Math.min(100, r.similarity * 100) + '%"></div>' +
+      '</div>' +
+      '<p class="text-xs text-muted leading-relaxed">' + escapeHtml(r.snippet) + '</p>' +
+    '</div>';
+  });
+  html += '</div></div>';
+
+  html += '<div class="flex justify-center">' + stepDot + '</div>';
+  html += '<div><p class="text-xs text-faint font-mono mb-2">CONTEXT SENT TO LLM</p>' +
+    '<pre class="bg-void border border-edge rounded-lg p-3.5 text-xs font-mono text-muted whitespace-pre-wrap overflow-x-auto max-h-40 overflow-y-auto">' + (escapeHtml(data.context_sent_to_llm) || "(empty — nothing crossed the relevance threshold)") + '</pre></div>';
+
+  html += '<div class="flex justify-center">' + stepDot + '</div>';
+  html += '<div><p class="text-xs text-faint font-mono mb-2">SIMULATED RESPONSE</p>' +
+    '<div class="bg-signal/10 border border-signal/30 rounded-lg p-3.5 text-sm text-ink">' + escapeHtml(data.simulated_response) + '</div></div>';
+
+  html += '</div>';
+  return html;
+}
+
+async function loadRetrievalLogs() {
+  const el = document.getElementById("retrievalLogList");
+  try {
+    const logs = await api("/api/retrieval-logs?limit=10");
+    if (logs.length === 0) {
+      el.innerHTML = emptyState("No retrieval history yet.", "Trace a query above to start building history.");
+      return;
+    }
+    let html = "";
+    logs.forEach(function (log) {
+      const top = log.results[0];
+      const engineTag = log.engine === "supermemory" ? "SM" : "fallback";
+      html += '<div class="flex items-center justify-between py-2.5 border-b border-edge last:border-0">' +
+        '<div class="min-w-0 pr-4">' +
+          '<p class="text-sm text-ink truncate">"' + escapeHtml(log.query) + '"</p>' +
+          '<p class="text-xs text-faint font-mono">' + (top ? escapeHtml(top.title) + ' · ' + top.similarity.toFixed(3) : "no match") + ' · ' + engineTag + '</p>' +
+        '</div>' +
+        '<span class="text-xs text-faint font-mono shrink-0">' + log.latency_ms + 'ms · ' + fmtTime(log.created_at) + '</span>' +
+      '</div>';
+    });
+    el.innerHTML = html;
+  } catch (err) {
+    el.innerHTML = errorCard(err.message);
+  }
+}
+
+/* ============================================================
+   MEMORY EXPLORER
+   ============================================================ */
+async function renderExplorer() {
+  const root = document.getElementById("viewRoot");
+  root.innerHTML =
+    '<div class="fade-in space-y-4">' +
+      '<div class="flex items-center justify-between">' +
+        '<input id="explorerSearch" type="text" placeholder="Filter memories…" oninput="filterExplorer()" ' +
+          'class="w-64 bg-raised border border-edge rounded-lg px-3.5 py-2 text-sm focus:border-signal transition">' +
+        '<button onclick="openMemoryModal()" class="px-4 py-2 rounded-lg bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm hover:opacity-90 transition">+ Add memory</button>' +
+      '</div>' +
+      '<div id="explorerList" class="grid grid-cols-1 md:grid-cols-2 gap-3"><div class="h-24 skeleton rounded-xl"></div></div>' +
+    '</div>' +
+    '<div id="memoryModal" class="hidden fixed inset-0 z-40 bg-black/60 flex items-center justify-center p-4">' +
+      '<div class="bg-raised border border-edge rounded-xl p-6 w-full max-w-md fade-in">' +
+        '<h3 class="font-display font-semibold text-lg mb-4">Add memory</h3>' +
+        '<div class="space-y-3">' +
+          '<div><label class="block text-xs text-muted mb-1.5">Title</label><input id="memTitle" class="w-full bg-void border border-edge rounded-lg px-3 py-2 text-sm focus:border-signal transition" placeholder="RefundPolicy.pdf"></div>' +
+          '<div><label class="block text-xs text-muted mb-1.5">Content</label><textarea id="memContent" rows="4" class="w-full bg-void border border-edge rounded-lg px-3 py-2 text-sm focus:border-signal transition" placeholder="Paste the memory content…"></textarea></div>' +
+          '<div><label class="block text-xs text-muted mb-1.5">Source</label><input id="memSource" class="w-full bg-void border border-edge rounded-lg px-3 py-2 text-sm focus:border-signal transition" placeholder="manual"></div>' +
+          '<div><label class="block text-xs text-muted mb-1.5">Tags</label><input id="memTags" class="w-full bg-void border border-edge rounded-lg px-3 py-2 text-sm focus:border-signal transition" placeholder="policy, refund"></div>' +
+        '</div>' +
+        '<div class="flex gap-2 mt-5">' +
+          '<button onclick="closeMemoryModal()" class="flex-1 px-4 py-2 rounded-lg border border-edge text-sm text-muted hover:text-ink transition">Cancel</button>' +
+          '<button onclick="submitMemory()" class="flex-1 px-4 py-2 rounded-lg bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm hover:opacity-90 transition">Save</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+  loadMemories();
+}
+
+async function loadMemories() {
+  const el = document.getElementById("explorerList");
+  try {
+    memoriesCache = await api("/api/memories");
+    renderMemoryList(memoriesCache);
+  } catch (err) {
+    el.innerHTML = errorCard(err.message);
+  }
+}
+
+function renderMemoryList(list) {
+  const el = document.getElementById("explorerList");
+  if (list.length === 0) {
+    el.innerHTML = '<div class="md:col-span-2">' + emptyState("No memories yet.", "Add one manually, or load demo data from the top bar.") + '</div>';
+    return;
+  }
+  let html = "";
+  list.forEach(function (m) {
+    const synced = m.supermemory_status === "synced";
+    const syncBadge = synced
+      ? '<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-mint/15 text-mint">synced</span>'
+      : '<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber/15 text-amber">local only</span>';
+    html += '<div class="bg-raised border border-edge rounded-xl p-4">' +
+      '<div class="flex items-start justify-between gap-2 mb-2">' +
+        '<span class="font-mono text-sm text-ink">' + escapeHtml(m.title) + '</span>' +
+        '<button onclick="deleteMemory(' + m.id + ')" class="text-faint hover:text-coral text-xs shrink-0">delete</button>' +
+      '</div>' +
+      '<p class="text-xs text-muted leading-relaxed line-clamp-3 mb-3">' + escapeHtml(m.content.slice(0, 160)) + (m.content.length > 160 ? "…" : "") + '</p>' +
+      '<div class="flex items-center justify-between text-xs text-faint font-mono">' +
+        '<span class="flex items-center gap-2">' + escapeHtml(m.source || "manual") + syncBadge + '</span>' +
+        '<span>retrieved ' + (m.retrieval_count || 0) + 'x</span>' +
+      '</div>' +
+    '</div>';
+  });
+  el.innerHTML = html;
+}
+
+function filterExplorer() {
+  const q = document.getElementById("explorerSearch").value.toLowerCase();
+  const filtered = memoriesCache.filter(function (m) {
+    return m.title.toLowerCase().indexOf(q) !== -1 || m.content.toLowerCase().indexOf(q) !== -1;
+  });
+  renderMemoryList(filtered);
+}
+
+function openMemoryModal() { document.getElementById("memoryModal").classList.remove("hidden"); }
+function closeMemoryModal() {
+  document.getElementById("memoryModal").classList.add("hidden");
+  ["memTitle", "memContent", "memSource", "memTags"].forEach(function (id) { document.getElementById(id).value = ""; });
+}
+
+async function submitMemory() {
+  const title = document.getElementById("memTitle").value.trim();
+  const content = document.getElementById("memContent").value.trim();
+  const source = document.getElementById("memSource").value.trim() || "manual";
+  const tags = document.getElementById("memTags").value.trim();
+  if (!title || !content) { toast("Title and content are required.", "error"); return; }
+  try {
+    await api("/api/memories", { method: "POST", body: { title: title, content: content, source: source, tags: tags } });
+    closeMemoryModal();
+    toast("Memory added.", "success");
+    loadMemories();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function deleteMemory(id) {
+  try {
+    await api("/api/memories/" + id, { method: "DELETE" });
+    toast("Memory deleted.", "success");
+    loadMemories();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* ============================================================
+   MEMORY QA
+   ============================================================ */
+async function renderQA() {
+  const root = document.getElementById("viewRoot");
+  root.innerHTML =
+    '<div class="fade-in space-y-6">' +
+      '<div class="bg-raised border border-edge rounded-xl p-5">' +
+        '<div class="flex items-center justify-between mb-4">' +
+          '<h3 class="font-display font-medium text-sm">Test cases</h3>' +
+          '<div class="flex gap-2">' +
+            '<button onclick="openQAModal()" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-ink transition">+ new test</button>' +
+            '<button onclick="runAllQA()" id="runQABtn" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-xs hover:opacity-90 transition">Run all tests</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="qaTestList" class="space-y-2"><div class="h-16 skeleton rounded-lg"></div></div>' +
+      '</div>' +
+      '<div id="qaResults"></div>' +
+    '</div>' +
+    '<div id="qaModal" class="hidden fixed inset-0 z-40 bg-black/60 flex items-center justify-center p-4">' +
+      '<div class="bg-raised border border-edge rounded-xl p-6 w-full max-w-md fade-in">' +
+        '<h3 class="font-display font-semibold text-lg mb-4">New QA test</h3>' +
+        '<div class="space-y-3">' +
+          '<div><label class="block text-xs text-muted mb-1.5">Query</label><input id="qaQuery" class="w-full bg-void border border-edge rounded-lg px-3 py-2 text-sm focus:border-signal transition" placeholder="What is our refund policy?"></div>' +
+          '<div><label class="block text-xs text-muted mb-1.5">Expected memory title</label><input id="qaExpected" list="qaMemoryTitles" class="w-full bg-void border border-edge rounded-lg px-3 py-2 text-sm focus:border-signal transition" placeholder="RefundPolicy.pdf">' +
+            '<datalist id="qaMemoryTitles"></datalist></div>' +
+          '<div><label class="block text-xs text-muted mb-1.5">Minimum similarity: <span id="qaMinSimLabel">0.70</span></label>' +
+            '<input id="qaMinSim" type="range" min="0" max="1" step="0.05" value="0.7" class="w-full" oninput="document.getElementById(\'qaMinSimLabel\').textContent=this.value"></div>' +
+        '</div>' +
+        '<div class="flex gap-2 mt-5">' +
+          '<button onclick="closeQAModal()" class="flex-1 px-4 py-2 rounded-lg border border-edge text-sm text-muted hover:text-ink transition">Cancel</button>' +
+          '<button onclick="submitQATest()" class="flex-1 px-4 py-2 rounded-lg bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm hover:opacity-90 transition">Save test</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+  loadQATests();
+}
+
+async function loadQATests() {
+  const el = document.getElementById("qaTestList");
+  try {
+    const tests = await api("/api/qa/tests");
+    if (tests.length === 0) {
+      el.innerHTML = emptyState("No QA tests yet.", "Add a test case to start checking retrieval quality automatically.");
+      return;
+    }
+    let html = "";
+    tests.forEach(function (t) {
+      html += '<div class="flex items-center justify-between py-2.5 border-b border-edge last:border-0">' +
+        '<div class="min-w-0 pr-4">' +
+          '<p class="text-sm text-ink truncate">"' + escapeHtml(t.query) + '"</p>' +
+          '<p class="text-xs text-faint font-mono">expects ' + escapeHtml(t.expected_title) + ' · min sim ' + t.min_similarity + '</p>' +
+        '</div>' +
+        '<button onclick="deleteQATest(' + t.id + ')" class="text-faint hover:text-coral text-xs shrink-0">delete</button>' +
+      '</div>';
+    });
+    el.innerHTML = html;
+  } catch (err) {
+    el.innerHTML = errorCard(err.message);
+  }
+}
+
+async function openQAModal() {
+  document.getElementById("qaModal").classList.remove("hidden");
+  try {
+    const mems = memoriesCache.length ? memoriesCache : await api("/api/memories");
+    const dl = document.getElementById("qaMemoryTitles");
+    dl.innerHTML = mems.map(function (m) { return '<option value="' + escapeHtml(m.title) + '">'; }).join("");
+  } catch (e) { /* ignore */ }
+}
+function closeQAModal() {
+  document.getElementById("qaModal").classList.add("hidden");
+  document.getElementById("qaQuery").value = "";
+  document.getElementById("qaExpected").value = "";
+}
+
+async function submitQATest() {
+  const query = document.getElementById("qaQuery").value.trim();
+  const expected = document.getElementById("qaExpected").value.trim();
+  const minSim = parseFloat(document.getElementById("qaMinSim").value);
+  if (!query || !expected) { toast("Query and expected memory are required.", "error"); return; }
+  try {
+    await api("/api/qa/tests", { method: "POST", body: { query: query, expected_title: expected, min_similarity: minSim } });
+    closeQAModal();
+    toast("Test saved.", "success");
+    loadQATests();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function deleteQATest(id) {
+  try {
+    await api("/api/qa/tests/" + id, { method: "DELETE" });
+    loadQATests();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function runAllQA() {
+  const btn = document.getElementById("runQABtn");
+  const resultBox = document.getElementById("qaResults");
+  btn.disabled = true; btn.textContent = "Running…";
+  resultBox.innerHTML = '<div class="h-32 skeleton rounded-xl"></div>';
+  try {
+    const data = await api("/api/qa/run", { method: "POST" });
+    if (data.total === 0) {
+      resultBox.innerHTML = emptyState("No tests to run.", "Add at least one QA test above.");
+      return;
+    }
+    let html = '<div class="fade-in bg-raised border border-edge rounded-xl p-5">' +
+      '<div class="flex items-center gap-4 mb-4">' +
+        '<span class="font-display text-2xl font-semibold">' + data.total + '</span><span class="text-xs text-faint">tests</span>' +
+        '<span class="font-display text-2xl font-semibold text-mint">' + data.passed + '</span><span class="text-xs text-faint">passed</span>' +
+        '<span class="font-display text-2xl font-semibold text-coral">' + data.failed + '</span><span class="text-xs text-faint">failed</span>' +
+      '</div><div class="space-y-2">';
+    data.results.forEach(function (r) {
+      const badgeColor = r.passed ? "mint" : "coral";
+      html += '<div class="border border-edge rounded-lg p-3.5">' +
+        '<div class="flex items-center justify-between mb-1">' +
+          '<span class="text-sm text-ink">"' + escapeHtml(r.query) + '"</span>' +
+          '<span class="text-xs font-mono px-2 py-0.5 rounded-full bg-' + badgeColor + '/15 text-' + badgeColor + '">' + (r.passed ? "PASS" : "FAIL") + '</span>' +
+        '</div>' +
+        '<p class="text-xs text-faint font-mono">expected ' + escapeHtml(r.expected_title) + ' → got ' + escapeHtml(r.retrieved_title || "nothing") + ' (' + r.retrieved_similarity.toFixed(3) + ') · ' + (r.engine === "supermemory" ? "via Supermemory" : "via offline fallback") + (r.failure_reason ? " · " + r.failure_reason : "") + '</p>' +
+      '</div>';
+    });
+    html += '</div></div>';
+    resultBox.innerHTML = html;
+    toast(data.passed + "/" + data.total + " tests passed.", data.failed === 0 ? "success" : "info");
+  } catch (err) {
+    resultBox.innerHTML = errorCard(err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Run all tests";
+  }
+}
+
+/* ============================================================
+   REGRESSION DETECTION
+   ============================================================ */
+async function renderRegression() {
+  const root = document.getElementById("viewRoot");
+  root.innerHTML =
+    '<div class="fade-in space-y-6">' +
+      '<div class="bg-raised border border-edge rounded-xl p-5 flex items-center justify-between">' +
+        '<div><h3 class="font-display font-medium text-sm">Compare the two most recent QA runs</h3>' +
+        '<p class="text-xs text-faint mt-1">Run Memory QA at least twice (e.g. before and after adding new memories) to detect regressions.</p></div>' +
+        '<button onclick="runRegressionCheck()" id="regressionBtn" class="px-4 py-2 rounded-lg bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm hover:opacity-90 transition shrink-0">Check regressions</button>' +
+      '</div>' +
+      '<div id="regressionResults"></div>' +
+      '<div class="bg-raised border border-edge rounded-xl p-5">' +
+        '<h3 class="font-display font-medium text-sm mb-4">Pass rate history</h3>' +
+        '<canvas id="regressionChart" height="90"></canvas>' +
+      '</div>' +
+    '</div>';
+
+  loadRegressionHistory();
+}
+
+async function runRegressionCheck() {
+  const btn = document.getElementById("regressionBtn");
+  const box = document.getElementById("regressionResults");
+  btn.disabled = true; btn.textContent = "Checking…";
+  box.innerHTML = '<div class="h-24 skeleton rounded-xl"></div>';
+  try {
+    const data = await api("/api/regression/check", { method: "POST" });
+    if (!data.has_previous_run) {
+      box.innerHTML = emptyState("Not enough history yet.", "Run Memory QA twice to compare runs.");
+      return;
+    }
+    if (data.regressions.length === 0) {
+      box.innerHTML = '<div class="fade-in bg-mint/10 border border-mint/30 rounded-xl p-5 text-mint text-sm font-mono">No regressions detected between the last two QA runs.</div>';
+      return;
+    }
+    let html = '<div class="fade-in space-y-3">';
+    data.regressions.forEach(function (r) {
+      html += '<div class="bg-amber/10 border border-amber/30 rounded-xl p-4">' +
+        '<p class="text-sm text-ink mb-1">Retrieval regression detected for "' + escapeHtml(r.query) + '"</p>' +
+        '<p class="text-xs text-amber font-mono mb-2">' + escapeHtml(r.reason) + '</p>' +
+        '<div class="flex items-center gap-4 text-xs font-mono text-faint">' +
+          '<span>yesterday: ' + escapeHtml(r.previous_title || "—") + ' (' + r.previous_similarity.toFixed(3) + ')</span>' +
+          '<span>→</span>' +
+          '<span>today: ' + escapeHtml(r.current_title || "—") + ' (' + r.current_similarity.toFixed(3) + ')</span>' +
+        '</div>' +
+      '</div>';
+    });
+    html += '</div>';
+    box.innerHTML = html;
+  } catch (err) {
+    box.innerHTML = errorCard(err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Check regressions";
+  }
+}
+
+async function loadRegressionHistory() {
+  try {
+    const history = await api("/api/regression/history");
+    const ctx = document.getElementById("regressionChart");
+    if (charts.regression) charts.regression.destroy();
+    if (history.length === 0) {
+      ctx.parentElement.innerHTML = emptyState("No QA runs yet.", "Run Memory QA to start tracking pass rate over time.");
+      return;
+    }
+    const labels = history.map(function (h) { return fmtTime(h.created_at); });
+    const rates = history.map(function (h) { const t = h.passed + h.failed; return t ? Math.round((h.passed / t) * 100) : 0; });
+    charts.regression = new Chart(ctx, {
+      type: "line",
+      data: { labels: labels, datasets: [{ label: "Pass rate %", data: rates, borderColor: "#8B7CF6", backgroundColor: "rgba(139,124,246,0.15)", fill: true, tension: 0.35, pointBackgroundColor: "#6EE7F9" }] },
+      options: {
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: "#5B6478", font: { family: "JetBrains Mono", size: 10 } }, grid: { color: "#232B3B" } },
+          y: { min: 0, max: 100, ticks: { color: "#5B6478", font: { family: "JetBrains Mono", size: 10 } }, grid: { color: "#232B3B" } }
+        }
+      }
+    });
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* ============================================================
+   DUPLICATE DETECTOR
+   ============================================================ */
+async function renderDuplicates() {
+  const root = document.getElementById("viewRoot");
+  root.innerHTML =
+    '<div class="fade-in space-y-6">' +
+      '<div class="bg-raised border border-edge rounded-xl p-5 flex items-center justify-between">' +
+        '<div><h3 class="font-display font-medium text-sm">Scan for near-duplicate memories</h3>' +
+        '<p class="text-xs text-faint mt-1">Computes semantic similarity between every pair of stored memories.</p></div>' +
+        '<button onclick="runDuplicateScan()" id="duplicateScanBtn" class="px-4 py-2 rounded-lg bg-gradient-to-r from-signal to-signal2 text-void font-display font-semibold text-sm hover:opacity-90 transition shrink-0">Scan now</button>' +
+      '</div>' +
+      '<div id="duplicateList" class="space-y-3"><div class="h-20 skeleton rounded-xl"></div></div>' +
+    '</div>';
+
+  loadDuplicates();
+}
+
+async function runDuplicateScan() {
+  const btn = document.getElementById("duplicateScanBtn");
+  btn.disabled = true; btn.textContent = "Scanning…";
+  try {
+    const data = await api("/api/duplicates/scan", { method: "POST" });
+    toast(data.pairs_found + " duplicate pair(s) found.", data.pairs_found > 0 ? "info" : "success");
+    loadDuplicates();
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    btn.disabled = false; btn.textContent = "Scan now";
+  }
+}
+
+async function loadDuplicates() {
+  const el = document.getElementById("duplicateList");
+  try {
+    const pairs = await api("/api/duplicates");
+    const open = pairs.filter(function (p) { return p.status === "open"; });
+    if (open.length === 0) {
+      el.innerHTML = emptyState("No duplicates flagged.", "Run a scan to check for overlapping memories.");
+      return;
+    }
+    let html = "";
+    open.forEach(function (p) {
+      html += '<div class="bg-raised border border-edge rounded-xl p-4" id="dup-' + p.id + '">' +
+        '<div class="flex items-center justify-between mb-3">' +
+          '<div class="flex items-center gap-2 font-mono text-sm text-ink">' +
+            '<span>' + escapeHtml(p.title_a) + '</span><span class="text-faint">↔</span><span>' + escapeHtml(p.title_b) + '</span>' +
+          '</div>' +
+          '<span class="text-xs font-mono px-2 py-0.5 rounded-full bg-amber/15 text-amber">' + Math.round(p.similarity * 100) + '% similar</span>' +
+        '</div>' +
+        '<div class="flex gap-2">' +
+          '<button onclick="resolveDuplicate(' + p.id + ',\'merge\')" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-mint hover:border-mint/40 transition">Merge</button>' +
+          '<button onclick="resolveDuplicate(' + p.id + ',\'ignore\')" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-ink transition">Ignore</button>' +
+          '<button onclick="resolveDuplicate(' + p.id + ',\'delete\')" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-coral hover:border-coral/40 transition">Delete duplicate</button>' +
+        '</div>' +
+      '</div>';
+    });
+    el.innerHTML = html;
+  } catch (err) {
+    el.innerHTML = errorCard(err.message);
+  }
+}
+
+async function resolveDuplicate(id, action) {
+  try {
+    await api("/api/duplicates/" + id + "/resolve", { method: "POST", body: { action: action } });
+    toast("Marked as " + action + ".", "success");
+    loadDuplicates();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* ============================================================
+   PII GUARD
+   ============================================================ */
+async function renderPII() {
+  const root = document.getElementById("viewRoot");
+  root.innerHTML =
+    '<div class="fade-in space-y-6">' +
+      '<div class="bg-raised border border-edge rounded-xl p-5 flex items-center justify-between">' +
+        '<div><h3 class="font-display font-medium text-sm">Scan memories for personal data</h3>' +
+        '<p class="text-xs text-faint mt-1">Catches emails, phone numbers, card numbers, SSNs and API keys before — and after — they land in Supermemory. Nothing sensitive is ever shown in full, even here.</p></div>' +
+        '<button onclick="runPIIScan()" id="piiScanBtn" class="px-4 py-2 rounded-lg bg-gradient-to-r from-coral to-amber text-void font-display font-semibold text-sm hover:opacity-90 transition shrink-0">Scan now</button>' +
+      '</div>' +
+      '<div id="piiFlagList" class="space-y-3"><div class="h-20 skeleton rounded-xl"></div></div>' +
+    '</div>';
+
+  loadPIIFlags();
+}
+
+async function runPIIScan() {
+  const btn = document.getElementById("piiScanBtn");
+  btn.disabled = true; btn.textContent = "Scanning…";
+  try {
+    const data = await api("/api/pii/scan", { method: "POST" });
+    toast(data.flags_found + " PII flag(s) across " + data.memories_flagged + " memor" + (data.memories_flagged === 1 ? "y" : "ies") + ".", data.flags_found > 0 ? "info" : "success");
+    loadPIIFlags();
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    btn.disabled = false; btn.textContent = "Scan now";
+  }
+}
+
+const PII_TYPE_LABEL = {
+  email: "Email address",
+  phone: "Phone number",
+  credit_card: "Credit card number",
+  ssn: "Social Security Number",
+  api_key: "API key / secret",
+  ip_address: "IP address"
+};
+
+async function loadPIIFlags() {
+  const el = document.getElementById("piiFlagList");
+  try {
+    const flags = await api("/api/pii/flags");
+    if (flags.length === 0) {
+      el.innerHTML = emptyState("No PII flagged.", "Run a scan to check stored memories for personal data.");
+      return;
+    }
+    let html = "";
+    flags.forEach(function (f) {
+      const sevColor = f.severity === "high" ? "coral" : (f.severity === "medium" ? "amber" : "faint");
+      html += '<div class="bg-raised border border-edge rounded-xl p-4" id="pii-' + f.id + '">' +
+        '<div class="flex items-center justify-between mb-2">' +
+          '<div class="flex items-center gap-2.5">' +
+            '<span class="text-xs font-mono px-2 py-0.5 rounded-full bg-' + sevColor + '/15 text-' + sevColor + '">' + f.severity + '</span>' +
+            '<span class="text-sm text-ink">' + (PII_TYPE_LABEL[f.pii_type] || f.pii_type) + '</span>' +
+          '</div>' +
+          '<span class="text-xs text-faint font-mono">' + escapeHtml(f.memory_title) + '</span>' +
+        '</div>' +
+        '<p class="font-mono text-sm text-muted mb-3">' + escapeHtml(f.masked_value) + '</p>' +
+        '<div class="flex gap-2">' +
+          '<button onclick="resolvePII(' + f.id + ',\'redact\')" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-mint hover:border-mint/40 transition">Redact</button>' +
+          '<button onclick="resolvePII(' + f.id + ',\'acknowledge\')" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-ink transition">Acknowledge</button>' +
+          '<button onclick="resolvePII(' + f.id + ',\'delete_memory\')" class="px-3 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-coral hover:border-coral/40 transition">Delete memory</button>' +
+        '</div>' +
+      '</div>';
+    });
+    el.innerHTML = html;
+  } catch (err) {
+    el.innerHTML = errorCard(err.message);
+  }
+}
+
+async function resolvePII(id, action) {
+  try {
+    await api("/api/pii/flags/" + id + "/resolve", { method: "POST", body: { action: action } });
+    toast(action === "redact" ? "Redacted and re-synced to Supermemory." : "Marked as " + action + ".", "success");
+    loadPIIFlags();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* ============================================================
+   AUTH SCREEN — signature trace canvas animation
+   ============================================================ */
+(function initTraceCanvas() {
+  const canvas = document.getElementById("traceCanvas");
+  const ctx = canvas.getContext("2d");
+  let w, h;
+
+  function resize() {
+    w = canvas.width = canvas.offsetWidth * devicePixelRatio;
+    h = canvas.height = canvas.offsetHeight * devicePixelRatio;
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
+  // Node graph: Query -> 4 memories -> LLM -> Response
+  function buildNodes() {
+    const cx = w / 2, cy = h / 2;
+    const spreadX = Math.min(w * 0.36, 420 * devicePixelRatio);
+    const spreadY = Math.min(h * 0.30, 200 * devicePixelRatio);
+    return {
+      query: { x: cx - spreadX, y: cy, label: "query" },
+      memories: [
+        { x: cx - spreadX * 0.25, y: cy - spreadY, label: "m1" },
+        { x: cx - spreadX * 0.25, y: cy - spreadY * 0.33, label: "m2" },
+        { x: cx - spreadX * 0.25, y: cy + spreadY * 0.33, label: "m3" },
+        { x: cx - spreadX * 0.25, y: cy + spreadY, label: "m4" }
+      ],
+      llm: { x: cx + spreadX * 0.45, y: cy, label: "llm" },
+      response: { x: cx + spreadX, y: cy, label: "response" }
+    };
+  }
+
+  let nodes = buildNodes();
+  window.addEventListener("resize", function () { nodes = buildNodes(); });
+
+  let t = 0;
+  function draw() {
+    ctx.clearRect(0, 0, w, h);
+
+    const edges = [];
+    nodes.memories.forEach(function (m) { edges.push([nodes.query, m]); edges.push([m, nodes.llm]); });
+    edges.push([nodes.llm, nodes.response]);
+
+    // static edges
+    ctx.lineWidth = 1 * devicePixelRatio;
+    edges.forEach(function (e) {
+      ctx.strokeStyle = "rgba(139,124,246,0.12)";
+      ctx.beginPath();
+      ctx.moveTo(e[0].x, e[0].y);
+      ctx.lineTo(e[1].x, e[1].y);
+      ctx.stroke();
+    });
+
+    // pulsing trace along the path sequence
+    const cycle = 4.5; // seconds per full trace
+    const progress = (t % cycle) / cycle;
+    const totalEdges = edges.length;
+    const edgeProgress = progress * totalEdges;
+    const activeIdx = Math.min(totalEdges - 1, Math.floor(edgeProgress));
+    const localT = edgeProgress - activeIdx;
+
+    edges.forEach(function (e, i) {
+      if (i > activeIdx) return;
+      const alpha = i === activeIdx ? 1 : 0.35;
+      ctx.strokeStyle = "rgba(110,231,249," + alpha + ")";
+      ctx.lineWidth = 1.5 * devicePixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(e[0].x, e[0].y);
+      const endX = i === activeIdx ? e[0].x + (e[1].x - e[0].x) * localT : e[1].x;
+      const endY = i === activeIdx ? e[0].y + (e[1].y - e[0].y) * localT : e[1].y;
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+    });
+
+    // nodes
+    function drawNode(node, isActive, r) {
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, r * devicePixelRatio, 0, Math.PI * 2);
+      ctx.fillStyle = isActive ? "#6EE7F9" : "rgba(139,124,246,0.55)";
+      ctx.shadowColor = isActive ? "#6EE7F9" : "transparent";
+      ctx.shadowBlur = isActive ? 18 : 0;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    drawNode(nodes.query, activeIdx >= 0, 5);
+    nodes.memories.forEach(function (m, idx) {
+      const edgeInIdx = idx * 2;
+      drawNode(m, activeIdx >= edgeInIdx, 4);
+    });
+    drawNode(nodes.llm, activeIdx >= nodes.memories.length * 2, 5);
+    drawNode(nodes.response, activeIdx >= totalEdges - 1 && localT > 0.6, 5.5);
+
+    t += 1 / 60;
+    requestAnimationFrame(draw);
+  }
+  draw();
+
+  // subtle live-updating stats for atmosphere
+  const stat1 = document.getElementById("traceStat1");
+  const stat2 = document.getElementById("traceStat2");
+  const stat3 = document.getElementById("traceStat3");
+  setInterval(function () {
+    const health = 88 + Math.floor(Math.random() * 8);
+    const sim = (0.8 + Math.random() * 0.15).toFixed(2);
+    const lat = 30 + Math.floor(Math.random() * 25);
+    if (stat1) stat1.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-mint glow-dot text-mint"></span>health ' + health;
+    if (stat2) stat2.textContent = "similarity " + sim;
+    if (stat3) stat3.textContent = "latency " + lat + "ms";
+  }, 2200);
+})();
+
+/* ---------------- Kick things off ---------------- */
+switchAuthTab('login');
+boot();
+</script>
+</body>
+</html>

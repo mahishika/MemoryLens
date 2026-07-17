@@ -1,0 +1,15 @@
+# Secrets — never commit these
+.env
+.jwt_secret
+.supermemory/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Database
+memorylens.db
+
+# OS
+.DS_Store

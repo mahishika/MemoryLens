@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-jose[cryptography]
+pyjwt
+bcrypt
+passlib
+python-multipart
+pydantic[email]
+requests
+python-dotenv
